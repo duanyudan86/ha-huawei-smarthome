@@ -321,6 +321,257 @@ def _make_sensor(
     )
 
 
+# ---- HomeKit-friendly climate -------------------------------------------
+
+# HA's HomeKit bridge only maps the standard fan speeds
+# (low / middle / medium / high) onto the rotation-speed characteristic and
+# only maps ``on`` onto the swing characteristic, so the climate entity uses
+# those names instead of the Profile's Chinese labels.  The full 12-gear and
+# 6-direction vocabularies stay available through the existing select entities.
+_FAN_GEAR_TO_FAN: dict[int, str] = {
+    0: "auto",
+    1: "low",
+    2: "low",
+    3: "middle",
+    4: "medium",
+    5: "high",
+    6: "high",
+    7: "high",
+    8: "off",
+    9: "low",
+    10: "middle",
+    11: "high",
+}
+_FAN_TO_GEAR: dict[str, int] = {
+    "auto": 0,
+    "low": 2,
+    "middle": 3,
+    "medium": 4,
+    "high": 5,
+    "off": 8,
+}
+_FAN_MODES: tuple[str, ...] = ("auto", "low", "middle", "medium", "high", "off")
+
+_HVAC_TO_MODE: dict[str, int] = {
+    "auto": 1,
+    "cool": 2,
+    "heat": 3,
+    "fan_only": 4,
+    "dry": 5,
+}
+_HVAC_MODES: tuple[str, ...] = ("off", "auto", "cool", "heat", "dry", "fan_only")
+# 21 Profile modes collapsed onto the six modes HomeKit understands.  Scenes
+# (sleep / fresh / floor heating ...) are reported by their closest thermal
+# behaviour; the exact mode remains selectable through `select.模式`.
+_MODE_TO_HVAC: dict[int, str] = {
+    1: "auto",
+    2: "cool",
+    3: "heat",
+    4: "fan_only",
+    5: "dry",
+    6: "dry",
+    7: "auto",
+    8: "auto",
+    9: "fan_only",
+    10: "heat",
+    11: "heat",
+    12: "heat",
+    13: "auto",
+    14: "auto",
+    15: "dry",
+    16: "cool",
+    17: "cool",
+    18: "dry",
+    19: "dry",
+    20: "dry",
+    21: "dry",
+}
+_THERMOSTAT_MIN = 16.0
+_THERMOSTAT_MAX = 35.0
+_ACTION_DEADBAND = 0.3
+
+
+def _climate_mode(device: DeviceContext) -> str | None:
+    """Return the HomeKit-facing HVAC mode for the current device state."""
+
+    if _bool(device.value("switch", "on")) is False:
+        return "off"
+    mode = _number(device.value("mode", "mode"))
+    if mode is None:
+        return None
+    return _MODE_TO_HVAC.get(int(mode))
+
+
+def _climate_current(device: DeviceContext) -> float | None:
+    raw = device.value("temperature", "currentFloat")
+    if raw is None:
+        raw = device.value("temperature", "current")
+    return _number(raw)
+
+
+def _climate_target(device: DeviceContext) -> float | None:
+    raw = device.value("temperature", "targetFloat")
+    if raw is None:
+        raw = device.value("temperature", "target")
+    return _number(raw)
+
+
+def _climate_action(device: DeviceContext) -> str | None:
+    """Report heating/cooling/idle exactly as HomeKit's HVACAction expects."""
+
+    mode = _climate_mode(device)
+    if mode is None:
+        return None
+    if mode == "off":
+        return "off"
+    current = _climate_current(device)
+    target = _climate_target(device)
+    if mode == "dry":
+        return "drying"
+    if mode == "fan_only":
+        return "fan"
+    if current is None or target is None:
+        return "idle"
+    if mode == "cool" or mode == "auto":
+        if current > target + _ACTION_DEADBAND:
+            return "cooling"
+    if mode == "heat" or mode == "auto":
+        if current < target - _ACTION_DEADBAND:
+            return "heating"
+    return "idle"
+
+
+def _climate_swing(device: DeviceContext) -> str | None:
+    raw = _number(device.value("fan", "verticalDirection"))
+    if raw is None:
+        return None
+    return "on" if int(raw) == 0 else "off"
+
+
+async def _climate_set_hvac_mode(
+    context: DeviceContext,
+    data: Mapping[str, Any],
+) -> None:
+    mode = data.get("hvac_mode")
+    if mode == "off":
+        await context.async_send_service("switch", {"on": 0})
+        return
+    device_mode = _HVAC_TO_MODE.get(str(mode))
+    if device_mode is None:
+        raise ValueError(f"2FAT unsupported hvac mode: {mode!r}")
+    if _bool(context.value("switch", "on")) is False:
+        await context.async_send_service("switch", {"on": 1})
+    await context.async_send_service("mode", {"mode": device_mode})
+
+
+async def _climate_set_temperature(
+    context: DeviceContext,
+    data: Mapping[str, Any],
+) -> None:
+    value = _number(data.get("temperature"))
+    if value is None:
+        raise ValueError("2FAT temperature is required")
+    value = min(max(value, _THERMOSTAT_MIN), _THERMOSTAT_MAX)
+    # Mirror the vendor H5: 0.5 ℃ writes go to `targetFloat` when the device
+    # reports showFloat, otherwise the integer `target` characteristic.
+    show_float = _bool(context.value("temperature", "showFloat")) is True
+    if show_float or context.value("temperature", "target") is None:
+        rounded = round(value * 2) / 2
+        await context.async_send_service("temperature", {"targetFloat": rounded})
+        return
+    await context.async_send_service("temperature", {"target": round(value)})
+
+
+async def _climate_set_fan_mode(
+    context: DeviceContext,
+    data: Mapping[str, Any],
+) -> None:
+    gear = _FAN_TO_GEAR.get(str(data.get("fan_mode")))
+    if gear is None:
+        raise ValueError(f"2FAT unsupported fan mode: {data.get('fan_mode')!r}")
+    await context.async_send_service("fan", {"gear": gear})
+
+
+async def _climate_turn_on(
+    context: DeviceContext,
+    _data: Mapping[str, Any],
+) -> None:
+    await context.async_send_service("switch", {"on": 1})
+
+
+async def _climate_turn_off(
+    context: DeviceContext,
+    _data: Mapping[str, Any],
+) -> None:
+    await context.async_send_service("switch", {"on": 0})
+
+
+async def _climate_set_swing_mode(
+    context: DeviceContext,
+    data: Mapping[str, Any],
+) -> None:
+    mode = str(data.get("swing_mode"))
+    if mode == "on":
+        await context.async_send_service("fan", {"verticalDirection": 0})
+        return
+    if mode != "off":
+        raise ValueError(f"2FAT unsupported swing mode: {mode!r}")
+    # Turning swing off keeps the current fixed louver position; a device that
+    # is still scanning falls back to the neutral centre position.
+    current = _number(context.value("fan", "verticalDirection"))
+    fixed = int(current) if current is not None and 1 <= int(current) <= 5 else 3
+    await context.async_send_service("fan", {"verticalDirection": fixed})
+
+
+def _climate_entity(
+    context: DeviceContext,
+    profile: Mapping[str, Any],
+) -> EntitySpec | None:
+    """One thermostat entity covering switch/mode/temperature/fan/swing."""
+
+    if not context.has_service("switch") or _field(profile, "switch", "on") is None:
+        return None
+    if not context.has_service("mode") or _field(profile, "mode", "mode") is None:
+        return None
+    if not context.has_service("temperature"):
+        return None
+
+    def state(device: DeviceContext) -> Mapping[str, Any]:
+        return {
+            "current_temperature": _climate_current(device),
+            "target_temperature": _climate_target(device),
+            "hvac_mode": _climate_mode(device),
+            "hvac_action": _climate_action(device),
+            "fan_mode": _FAN_GEAR_TO_FAN.get(
+                int(_number(device.value("fan", "gear")) or -1)
+            ),
+            "swing_mode": _climate_swing(device),
+        }
+
+    return EntitySpec(
+        platform="climate",
+        key="climate",
+        name="空调",
+        state=state,
+        metadata={
+            "hvac_modes": list(_HVAC_MODES),
+            "fan_modes": list(_FAN_MODES),
+            "swing_modes": ["on", "off"],
+            "min_temp": _THERMOSTAT_MIN,
+            "max_temp": _THERMOSTAT_MAX,
+            "temperature_unit": "°C",
+        },
+        actions={
+            "set_hvac_mode": _climate_set_hvac_mode,
+            "set_temperature": _climate_set_temperature,
+            "set_fan_mode": _climate_set_fan_mode,
+            "set_swing_mode": _climate_set_swing_mode,
+            "turn_on": _climate_turn_on,
+            "turn_off": _climate_turn_off,
+        },
+    )
+
+
 class Product2FATAdapter:
     prod_id = "2FAT"
 
@@ -329,6 +580,9 @@ class Product2FATAdapter:
         if profile is None:
             return ()
         entities: list[EntitySpec] = []
+        climate = _climate_entity(context, profile)
+        if climate is not None:
+            entities.append(climate)
         entities.extend(self._switch_entities(context, profile))
         entities.extend(self._mode_entities(context, profile))
         entities.extend(self._temperature_entities(context, profile))
@@ -422,7 +676,7 @@ class Product2FATAdapter:
                     name="当前温度",
                     state=current_state,
                     metadata={
-                        "unit": "℃",
+                        "unit": "°C",
                         "device_class": "temperature",
                         "state_class": "measurement",
                     },
