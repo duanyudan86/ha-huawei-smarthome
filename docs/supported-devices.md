@@ -225,6 +225,8 @@
 | `2FAR` | MC3-Air 协议新风 | 成都美景舒适家科技 | 新风（风机 + PM2.5/CO2/TVOC） |
 | `2QB1` | ZTEM01 正泰智能计量器 | 浙江正泰物联技术 | 电表（总功率 + 12 路分路计量） |
 
+| `ZG1M` | BER-SE0X AI辅助康养传感器 | 华为 | 康养（跌倒/坠床/离床/停留/睡眠/呼吸 + 光照） |
+
 ## 维护规则
 
 新增单品时，在 `custom_components/huawei_smarthome/device_adapters/` 增加对应的 `prod_<prodId>.py`，并同步更新本表。重复 `prodId` 不应新增第二个适配器文件。
