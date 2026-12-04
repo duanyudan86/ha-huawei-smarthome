@@ -31,6 +31,19 @@ Profile: https://smarthome-drcn.dbankcdn.com/device/guide/2NPA/2NPA.json
   visitPoint1..6.move       bool  RW   预置点跳转 (瞬时动作)；enable=是否已配置
   deviceInfo.id/verifyId    str   R/RW 设备云端 id (App 拉起插件用，敏感，不暴露)
   netInfo.RSSI/intensity    信号强度 (R)
+  netInfo.intensity          enum  R    信号格数 (20=0格/40=1格/60=2格/80=3格/100=4格) → 0-4 格 sensor
+  netInfo.IP                 str   R    摄像头 IP 地址 → diagnostic sensor
+  netInfo.BSSID              str   R    所连路由器 BSSID → diagnostic sensor
+  netInfo.SSID               str   RW   WiFi 名称 (RW string，无查询价值，不暴露)
+  update.version             str   R    固件版本 (设备卡片 sw_version 已展示，不重复出实体)
+  update.autoUpdateOn        int   RW   自动升级开关 (0/1) → switch
+  update.progress            int   R    升级进度 0-100 → sensor (%，仅升级中非零)
+  update.status              enum  R    升级状态 (0检测更新/1下载升级包/2待安装/3等待重启/4已最新) → 中文文案 sensor
+  update.action/matchstatus/centercapability  W-only 下发特征 (触发升级流程，留手机 App，不暴露)
+  update.bootTime            int   R    语义未确认 (1-3600s)，不做 (25WT stsSession.on 先例)
+  update.introduction/checkmatch  R 长文本/配套校验，查询价值低，不做
+  timer/delay/timeZone/diagnose/ctlCapability  Profile 外服务 (推送有数据但 Profile 无特征定义，
+      框架 has_service 基于 Profile，不支持映射；且 timer 空列表价值≈0)
 
 为什么没有 camera 平台实体（重点）：
   * 该仓库未注册 camera 平台 (无 camera.py)，且本 Profile 也**没有**快照 URL / 视频流地址特征。
@@ -160,8 +173,69 @@ def _make_sensor_spec(
     )
 
 
+_INTENSITY_TO_BARS = {100: 4, 80: 3, 60: 2, 40: 1, 20: 0}
+
+_UPDATE_STATUS_TEXT = {
+    0: "检测更新",
+    1: "下载升级包",
+    2: "待安装升级包",
+    3: "等待重启生效",
+    4: "已更新到最新版本",
+}
+
+
+def _make_diag_sensor_spec(sid: str, char: str, name: str) -> EntitySpec:
+    """为某个只读字符串特征 (IP / BSSID) 生成一个 diagnostic sensor 实体。"""
+
+    def state(context: DeviceContext) -> Mapping[str, Any]:
+        raw = context.value(sid, char)
+        native = str(raw) if raw is not None else None
+        return {"native_value": native}
+
+    return EntitySpec(
+        platform="sensor",
+        key=f"{sid}_{char}",
+        name=name,
+        state=state,
+        metadata={"entity_category": "diagnostic"},
+    )
+
+
+def _make_enum_text_sensor_spec(
+    sid: str,
+    char: str,
+    name: str,
+    table: dict[int, str],
+    *,
+    unit: str | None = None,
+) -> EntitySpec:
+    """为某个只读枚举特征 (升级状态) 生成一个中文文案 sensor 实体。
+
+    未知枚举值原样透传为字符串，避免硬编码表漏项时实体报 unknown。"""
+
+    def state(context: DeviceContext) -> Mapping[str, Any]:
+        raw = context.value(sid, char)
+        number = _to_int(raw)
+        if number is None:
+            native = str(raw) if raw is not None else None
+        else:
+            native = table.get(number, str(number))
+        return {"native_value": native}
+
+    metadata: dict[str, Any] = {"entity_category": "diagnostic"}
+    if unit is not None:
+        metadata["unit"] = unit
+    return EntitySpec(
+        platform="sensor",
+        key=f"{sid}_{char}",
+        name=name,
+        state=state,
+        metadata=metadata,
+    )
+
+
 class Product2NPAAdapter:
-    """海雀摄像头3Pro 4K：4 控制开关 + 2 区域侦测 + 6 告警 + 视频通话 + 6 预置点 + 人数/信号。"""
+    """海雀摄像头3Pro 4K：4 控制开关 + 2 区域侦测 + 6 告警 + 视频通话 + 6 预置点 + 人数/信号/诊断/升级。"""
 
     prod_id = "2NPA"
 
@@ -212,10 +286,23 @@ class Product2NPAAdapter:
             if context.has_service(sid):
                 specs.append(_make_button_spec(sid, "move", f"预置点{index}"))
 
-        # ---- netInfo：信号强度 ----
+        # ---- netInfo：信号强度 + 诊断 ----
         if context.has_service("netInfo"):
             specs.append(
                 _make_sensor_spec("netInfo", "RSSI", "信号强度 RSSI", unit="dBm", device_class="signal_strength")
+            )
+            specs.append(_make_enum_text_sensor_spec("netInfo", "intensity", "信号格数", _INTENSITY_TO_BARS, unit="格"))
+            specs.append(_make_diag_sensor_spec("netInfo", "IP", "IP 地址"))
+            specs.append(_make_diag_sensor_spec("netInfo", "BSSID", "路由器 BSSID"))
+
+        # ---- update：自动升级开关 + 升级进度/状态 ----
+        if context.has_service("update"):
+            specs.append(_make_switch_spec("update", "autoUpdateOn", "自动升级"))
+            specs.append(
+                _make_sensor_spec("update", "progress", "升级进度", unit="%")
+            )
+            specs.append(
+                _make_enum_text_sensor_spec("update", "status", "升级状态", _UPDATE_STATUS_TEXT)
             )
 
         return tuple(specs)
