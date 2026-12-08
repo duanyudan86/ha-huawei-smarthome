@@ -10,6 +10,12 @@
 本适配器暴露一个 Home Assistant ``media_player`` 实体, 提供 播放/暂停/停止 控制.
 注: playControl=2 在设备资料中上一首与下一首共用同一值, 无法可靠区分,
     故不暴露 上一首/下一首 动作, 避免误操作.
+
+另按设备运行时上报的服务声明音箱能力(与 X005 一致):
+   communication : 文字播报 (SetVoiceSpeech)
+   speakerIfttt  : 自然语言指令 (content.asr)
+这两个服务不在 Profile 里, 只有设备快照/在线报文带上时才声明,
+避免给不支持语音的音箱放出必然报错的入口.
 """
 
 from __future__ import annotations
@@ -17,6 +23,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ..const import (
+    SPEAKER_ACTION_TTS,
+    SPEAKER_ACTION_VOICE_COMMAND,
+)
 from .api import EntitySpec
 from .context import DeviceContext
 
@@ -58,6 +68,16 @@ class ProductX0A2Adapter:
     """X0A2 华为 AI 音箱 2e 适配器：一个 media_player 实体。"""
 
     prod_id = "X0A2"
+
+    def speaker_capabilities(self, context: DeviceContext) -> frozenset[str]:
+        """Declare speaker actions backed by the running device services."""
+
+        capabilities: set[str] = set()
+        if context.has_service("communication"):
+            capabilities.add(SPEAKER_ACTION_TTS)
+        if context.has_service("speakerIfttt"):
+            capabilities.add(SPEAKER_ACTION_VOICE_COMMAND)
+        return frozenset(capabilities)
 
     def entities(self, context: DeviceContext) -> tuple[EntitySpec, ...]:
         if context.profile is None or not context.has_service("audioplayer"):
