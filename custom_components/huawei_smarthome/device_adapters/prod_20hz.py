@@ -128,11 +128,14 @@ async def _select_light_mode(context: DeviceContext, data: Mapping[str, Any]) ->
     await context.async_send_service("lightMode", {"mode": val})
 
 
-async def _set_night_mode(context: DeviceContext, data: Mapping[str, Any]) -> None:
-    is_on = data.get("is_on")
-    if is_on is None:
-        return
-    await context.async_send_service("NightMode", {"on": 1 if is_on else 0})
+# ---- 小夜灯动作：拆成独立 on/off，不依赖 data["is_on"] --------------------
+
+async def _night_on(context: DeviceContext, _data: Mapping[str, Any]) -> None:
+    await context.async_send_service("NightMode", {"on": 1})
+
+
+async def _night_off(context: DeviceContext, _data: Mapping[str, Any]) -> None:
+    await context.async_send_service("NightMode", {"on": 0})
 
 
 # ---- 适配器 --------------------------------------------------------------
@@ -195,11 +198,16 @@ class Product20HZAdapter:
                        state=light_mode_state,
                        metadata={"options": _LIGHT_MODE_OPTIONS},
                        actions={"select_option": _select_light_mode}),
-            EntitySpec(platform="switch", key="night_mode", name="小夜灯",
-                       state=night_mode_state,
-                       actions={"turn_on": _set_night_mode, "turn_off": _set_night_mode},
-                       availability=lambda device: device.has_service("NightMode"),
-                       metadata={"icon": "mdi:weather-night"}),
+            EntitySpec(
+                platform="switch",
+                key="night_mode",
+                name="小夜灯",
+                state=night_mode_state,
+                # 改：turn_on / turn_off 分开绑定
+                actions={"turn_on": _night_on, "turn_off": _night_off},
+                # 改：去掉 availability 限制，避免服务探测不到时实体直接不可用
+                metadata={"icon": "mdi:weather-night"},
+            ),
         )
 
 
