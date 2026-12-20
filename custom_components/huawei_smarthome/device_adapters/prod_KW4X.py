@@ -35,10 +35,17 @@ Verification status -- read this before trusting the entities:
     either source reporting nothing yields an unknown battery rather than a
     wrong number.  If you run this on real hardware, the reported service list
     is the thing worth reporting back.
+
+Availability: this is a battery lock, so the cloud marks it offline while it
+sleeps even though its cached state is still valid.  Follow
+``networkConnectState.state`` when the device reports it (0=offline,
+1=sleeping, 2=online); otherwise keep entities available unless a battery is
+below 5% and no service has reported for more than 24 hours.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 from collections.abc import Callable, Mapping
@@ -167,6 +174,17 @@ _ALARM_PULSE_WINDOW = timedelta(hours=12)
 # doorBattery/level and catEyeBattery/level declare min = -1, which is not a
 # real percentage and is therefore projected as an unknown state.
 _BATTERY_UNKNOWN = -1
+
+# Battery-lock availability.  networkConnectState.state: 0=offline,
+# 1=sleeping (cached state stays valid), 2=online.  KW4X does not report the
+# service in practice, so cloud offline normally means sleep; a genuinely
+# dead lock is only inferred when a battery is below _LOW_BATTERY_THRESHOLD
+# and no service has reported for more than _STALE_HOURS.
+_NETWORK_STATE_SID = "networkConnectState"
+_NETWORK_STATE_FIELD = "state"
+_NETWORK_AVAILABLE_STATES = frozenset({1, 2})
+_LOW_BATTERY_THRESHOLD = 5  # %
+_STALE_HOURS = 24.0
 
 # event.userOperation values that describe a deliberate unlock.
 # The Profile declares 24 = 门内开锁, but this family's firmware never sends 24:
@@ -361,6 +379,50 @@ def _read_battery(
             continue
         return int(value)
     return None
+
+
+def _newest_report_age_hours(device: DeviceContext) -> float | None:
+    """Return hours since the freshest reported service state (None if unknown)."""
+
+    now = datetime.now(timezone.utc)
+    service_states = getattr(device.descriptor, "service_states", None) or {}
+    ages: list[float] = []
+    for service_id in service_states:
+        when = device.service_updated_at(service_id)
+        if when is not None:
+            ages.append(max(0.0, (now - when).total_seconds()))
+    if not ages:
+        return None
+    return min(ages) / 3600.0
+
+
+def lock_available(device: DeviceContext) -> bool:
+    """Keep a sleeping battery lock's cached entities available.
+
+    The cloud marks the lock offline while it sleeps.  Follow
+    ``networkConnectState.state`` when the firmware reports it; otherwise
+    treat cloud offline as sleep and only flip to unavailable when a battery
+    is below ``_LOW_BATTERY_THRESHOLD`` and no service has reported for more
+    than ``_STALE_HOURS``.  Unknown battery or age stays available.
+    """
+
+    state = _number(device.value(_NETWORK_STATE_SID, _NETWORK_STATE_FIELD))
+    if state is not None:
+        return int(state) in _NETWORK_AVAILABLE_STATES
+
+    levels = [
+        level
+        for level in (
+            _read_battery(device, _DOOR_BATTERY_SID, _LITHIUM_BATTERY_FIELD),
+            _read_battery(device, _CAT_EYE_BATTERY_SID, _DRY_BATTERY_FIELD),
+        )
+        if level is not None
+    ]
+    if not levels or min(levels) >= _LOW_BATTERY_THRESHOLD:
+        return True
+
+    age_hours = _newest_report_age_hours(device)
+    return age_hours is None or age_hours <= _STALE_HOURS
 
 
 def _battery_spec(
@@ -815,7 +877,9 @@ class ProductKW4XAdapter:
         entities.extend(_firmware_specs(context))
         entities.extend(_roster_specs(context))
         entities.extend(_reader_based_specs(context))
-        return tuple(entities)
+        return tuple(
+            replace(spec, availability=lock_available) for spec in entities
+        )
 
 
 # ---------------------------------------------------------------------------
