@@ -67,6 +67,7 @@ PLATFORMS = (
     "media_player",
     "notify",
     "text",
+    "time",
 )
 UNASSIGNED_HOME_ID = "__unassigned__"
 
