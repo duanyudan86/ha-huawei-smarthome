@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
@@ -22,6 +23,8 @@ from ..mqtt.commands import HuaweiCommandGateway
 from ..mqtt.protocol import decode_message
 from ..mqtt_client import HuaweiMqttClient
 from .api import EntitySpec, HuaweiProductAdapter
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _TTS_TONE_URL = "https://speaker-drcn.things.hicloud.com:9443/resource/silence.ogg"
@@ -54,6 +57,7 @@ class DeviceContext:
         self._service_update_listeners: set[
             Callable[[str, Mapping[str, Any], str | None], None]
         ] = set()
+        self._close_callbacks: list[Callable[[], None]] = []
 
     @property
     def key(self) -> tuple[str, str]:
@@ -208,6 +212,9 @@ class DeviceContext:
     def remove_state_listener(self, listener: Callable[[], None]) -> None:
         self._listeners.discard(listener)
 
+    def add_close_callback(self, callback: Callable[[], None]) -> None:
+        self._close_callbacks.append(callback)
+
     def add_service_update_listener(
         self,
         listener: Callable[[str, Mapping[str, Any], str | None], None],
@@ -312,6 +319,12 @@ class DeviceContext:
 
     def close(self) -> None:
         self.command_gateway.close()
+        callbacks, self._close_callbacks = self._close_callbacks, []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                _LOGGER.exception("设备关闭回调执行失败: %s", self.key)
         self._listeners.clear()
         self._service_update_listeners.clear()
 
