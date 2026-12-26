@@ -50,6 +50,7 @@ OBSERVED_MQTT_PORT = 8883
 OBSERVED_MQTT_SUBSCRIPTION_QOS = 2
 OBSERVED_MQTT_FILTER = "/smartHome/signaltrans/v2/categories/command"
 PLATFORMS = (
+    "camera",
     "light",
     "switch",
     "sensor",

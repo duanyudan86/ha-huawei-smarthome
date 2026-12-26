@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 StateReader = Callable[["DeviceContext"], Mapping[str, Any]]
-EntityAction = Callable[["DeviceContext", Mapping[str, Any]], Awaitable[None]]
+EntityAction = Callable[["DeviceContext", Mapping[str, Any]], Awaitable[Any]]
 AvailabilityReader = Callable[["DeviceContext"], bool]
 EventDecoder = Callable[
     ["DeviceContext", str, Mapping[str, Any], str | None],

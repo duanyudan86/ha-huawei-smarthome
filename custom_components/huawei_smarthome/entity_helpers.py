@@ -75,8 +75,8 @@ class AdapterEntityMixin:
     def _state_changed(self) -> None:
         self.async_write_ha_state()
 
-    async def _run_action(self, name: str, data: Mapping[str, Any]) -> None:
+    async def _run_action(self, name: str, data: Mapping[str, Any]) -> Any:
         action = self._spec.actions.get(name)
         if action is None:
             raise ValueError(f"adapter action is unavailable: {name}")
-        await action(self._device_context, data)
+        return await action(self._device_context, data)
